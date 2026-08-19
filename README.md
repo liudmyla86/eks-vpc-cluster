@@ -1,19 +1,24 @@
-# AWS VPC and EKS Cluster with Terraform
+AWS VPC, EKS and Argo CD with Terraform
 
-## Project Description
+Project Description
 
-This project demonstrates how to provision AWS infrastructure for ML/MLOps workloads using Terraform.
+This repository provisions AWS infrastructure for Kubernetes/MLOps workloads using Terraform and installs Argo CD into an existing Amazon EKS cluster through the Terraform Helm provider.
 
-The infrastructure is split into two independent Terraform configurations:
+The infrastructure is split into three independent Terraform configurations:
 
-* vpc/ — creates the networking infrastructure.
-* eks/ — creates the Amazon EKS cluster and managed node groups.
+vpc/ — creates the AWS networking layer.
 
-The EKS configuration receives VPC information through 'terraform_remote_state' stored in Amazon S3.
+eks/ — creates the Amazon EKS cluster and managed node groups.
 
----
+terraform/argocd/ — installs Argo CD into the EKS cluster.
 
-## Project Structure
+A separate GitOps repository is used for Kubernetes manifests:
+
+https://github.com/liudmyla86/goit-argo
+
+Argo CD watches that repository through an ApplicationSet.
+
+Project Structure
 
 eks-vpc-cluster/
 ├── eks/
@@ -33,65 +38,85 @@ eks-vpc-cluster/
 │   ├── variables.tf
 │   └── .terraform.lock.hcl
 │
+├── terraform/
+│   └── argocd/
+│       ├── backend.tf
+│       ├── main.tf
+│       ├── outputs.tf
+│       ├── provider.tf
+│       ├── terraform.tf
+│       ├── variables.tf
+│       └── values/
+│           └── argocd-values.yaml
+│
 ├── screenshots/
 │   ├── eks-cluster-active.png
 │   ├── eks-node-groups.png
-│   └── kubectl-workload-labels.png
+│   ├── kubectl-workload-labels.png
+│   ├── argocd-pods.png
+│   ├── argocd-applications.png
+│   ├── argocd-ui.png
+│   └── nginx-demo.png
 │
 ├── .gitignore
 └── README.md
 
----
+Requirements
 
-## Requirements
+Required tools:
 
-The following tools are required:
+Terraform
 
-* Terraform
-* AWS CLI
-* kubectl
-* AWS account with permissions to create VPC, EKS, EC2, IAM, S3 and related resources
+AWS CLI
 
-Verify the installed tools:
+kubectl
 
+Git
+
+AWS account with permissions for VPC, EKS, EC2, IAM, S3 and related services
+
+Verify the tools:
 
 terraform --version
 aws --version
 kubectl version --client
+git --version
 
----
-
-## AWS Region
-
-The infrastructure is deployed in:
+AWS Region
 
 us-east-1
 
----
-
-## VPC Configuration
+VPC Configuration
 
 The VPC is created using the official Terraform module:
 
 terraform-aws-modules/vpc/aws
 
-The VPC configuration includes:
+The VPC contains:
 
-* VPC CIDR: 10.0.0.0/16
-* 2 Availability Zones
-* 2 public subnets
-* 2 private subnets
-* Internet Gateway
-* NAT Gateway
-* DNS support
-* DNS hostnames
-* Kubernetes subnet tags
+CIDR: 10.0.0.0/16
+
+2 Availability Zones
+
+2 public subnets
+
+2 private subnets
+
+Internet Gateway
+
+NAT Gateway
+
+DNS support
+
+DNS hostnames
+
+Kubernetes subnet tags
 
 Worker nodes are deployed in private subnets.
 
-A single NAT Gateway is used to reduce infrastructure cost in this educational environment.
+A single NAT Gateway is used to reduce cost in this educational environment.
 
-### VPC Outputs
+VPC Outputs
 
 The VPC configuration exports:
 
@@ -99,38 +124,27 @@ vpc_id
 public_subnets
 private_subnets
 
-These outputs are later consumed by the EKS Terraform configuration.
-
----
-
-## Terraform Remote State
+Terraform Remote State
 
 Terraform state is stored remotely in Amazon S3.
 
-The VPC state is stored under:
+VPC state:
 
 vpc/terraform.tfstate
 
-The EKS state is stored separately under:
+EKS state:
 
 eks/terraform.tfstate
 
-The EKS configuration uses:
+The EKS configuration reads VPC outputs using:
 
 data "terraform_remote_state" "vpc"
 
-to retrieve:
+The Argo CD Terraform configuration reads EKS information from the EKS remote state.
 
-data.terraform_remote_state.vpc.outputs.vpc_id
-data.terraform_remote_state.vpc.outputs.private_subnets
+EKS Configuration
 
-This keeps the VPC and EKS Terraform configurations independent.
-
----
-
-## EKS Configuration
-
-The EKS cluster is created using the official Terraform module:
+The EKS cluster is created using:
 
 terraform-aws-modules/eks/aws
 
@@ -138,43 +152,38 @@ Cluster configuration:
 
 Cluster name: mlops-eks-cluster
 Kubernetes version: 1.34
+Region: us-east-1
 
 Both public and private Kubernetes API endpoint access are enabled.
 
-The cluster uses the private subnets created by the VPC configuration.
+EKS Add-ons
 
----
+The following add-ons are installed:
 
-## EKS Add-ons
+CoreDNS
 
-The following EKS add-ons are installed:
+kube-proxy
 
-* CoreDNS
-* kube-proxy
-* Amazon VPC CNI
+Amazon VPC CNI
 
-The VPC CNI add-on is configured with:
+The VPC CNI is configured with:
 
 before_compute = true
 
-so that networking is available before the worker nodes are created.
+Managed Node Groups
 
----
-
-## Managed Node Groups
-
-The cluster contains two managed node groups:
-
-### CPU Nodes
+CPU Nodes
 
 Name: cpu-nodes
 Instance type: t3.small
 Minimum size: 1
-Desired size: 1
+Desired size: 2
 Maximum size: 2
 Label: workload=cpu
 
-### GPU / Workload Isolation Nodes
+The CPU node group was scaled to two nodes so that Argo CD workloads and the demo application could run simultaneously.
+
+GPU / Workload Isolation Nodes
 
 Name: gpu-nodes
 Instance type: t3.small
@@ -183,19 +192,11 @@ Desired size: 1
 Maximum size: 2
 Label: workload=gpu
 
-For this educational environment, the gpu-nodes group does not use an actual GPU EC2 instance.
+For this educational environment, this group uses t3.small instead of a real GPU instance.
 
-Instead, it demonstrates workload isolation while avoiding the higher cost of GPU instances.
+A Kubernetes taint is used to demonstrate workload isolation.
 
-The group also uses a Kubernetes taint to isolate GPU-type workloads.
-
----
-
-## Deployment
-
-Infrastructure must be created in the correct order.
-
-### 1. Create the VPC
+1. Deploy VPC
 
 cd vpc
 terraform init
@@ -203,21 +204,11 @@ terraform validate
 terraform plan
 terraform apply
 
-Confirm the operation with:
+Confirm with:
 
 yes
 
-After deployment, Terraform returns:
-
-vpc_id
-public_subnets
-private_subnets
-
----
-
-## 2. Create the EKS Cluster
-
-After the VPC has been successfully created:
+2. Deploy EKS
 
 cd ../eks
 terraform init
@@ -229,148 +220,247 @@ Confirm with:
 
 yes
 
-Terraform creates:
+Connect kubectl to EKS
 
-* EKS control plane
-* IAM roles and policies
-* security groups
-* EKS add-ons
-* CPU managed node group
-* GPU/workload managed node group
+aws eks update-kubeconfig --region us-east-1 --name mlops-eks-cluster
 
----
-
-## Connect kubectl to EKS
-
-After the EKS deployment completes:
-
-aws eks update-kubeconfig \
-  --region us-east-1 \
-  --name mlops-eks-cluster
-
-Verify access:
+Verify:
 
 kubectl get nodes
 
-Expected result:
+Expected result: all worker nodes should be Ready.
 
-NAME                          STATUS   ROLES    VERSION
-ip-10-0-1-xx.ec2.internal    Ready    <none>   v1.34.x
-ip-10-0-2-xx.ec2.internal    Ready    <none>   v1.34.x
+Example:
 
+NAME                         STATUS   ROLES    VERSION
+ip-10-0-1-110.ec2.internal  Ready    <none>   v1.34.x
+ip-10-0-1-145.ec2.internal  Ready    <none>   v1.34.x
+ip-10-0-2-207.ec2.internal  Ready    <none>   v1.34.x
 
-Both worker nodes must have the status:
-
-Ready
-
----
-
-## Verify Workload Isolation
-
-To display the workload labels:
+Check workload labels:
 
 kubectl get nodes -L workload
 
-Expected result:
+3. Deploy Argo CD with Terraform
 
-NAME                          STATUS   WORKLOAD
-ip-10-0-1-xx.ec2.internal    Ready    cpu
-ip-10-0-2-xx.ec2.internal    Ready    gpu
+Argo CD is deployed as a Terraform helm_release into namespace:
 
-This confirms that the cluster contains separate worker node groups for different workload types.
+infra-tools
 
----
+Terraform directory:
 
-## Screenshots
+terraform/argocd
 
-The following screenshots were collected to verify the deployment:
+The Helm values are stored in:
 
+terraform/argocd/values/argocd-values.yaml
 
-### Active EKS Cluster
-![Active EKS Cluster](screenshots/eks-cluster-active.png)
+The values file contains configuration for:
 
-### EKS Node Groups
-![EKS Node Groups](screenshots/eks-node-groups.png)
+ClusterIP
 
-### Kubernetes Nodes and Workload Isolation
-![Kubernetes Nodes](screenshots/kubectl-workload-labels.png)
+extraArgs
 
----
+RBAC
 
-## Troubleshooting
+reconciliation timeouts
 
-During the initial deployment, the managed node groups returned:
+Deploy Argo CD:
 
-NodeCreationFailure
-Unhealthy nodes in the kubernetes cluster
+cd terraform/argocd
+terraform init
+terraform validate
+terraform plan
+terraform apply
 
-The infrastructure was checked for:
-
-* NAT Gateway connectivity
-* private subnet routes
-* worker node IAM policies
-* EKS security groups
-
-AWS Systems Manager diagnostic automation was also used:
-
-AWSSupport-TroubleshootEKSWorkerNode
-
-The EKS configuration was updated to explicitly install:
-
-* vpc-cni
-* kube-proxy
-* coredns
-
-After applying the updated configuration, both managed node groups were successfully created and both Kubernetes nodes reached the Ready state.
-
----
-
-## Destroy Infrastructure
-
-AWS resources should be deleted after verification to avoid unnecessary charges.
-
-The order is important.
-
-### 1. Destroy EKS first
-
-cd eks
-terraform destroy
-
-Confirm:
+Confirm with:
 
 yes
 
-Wait until Terraform reports that the EKS resources have been destroyed.
+Verify Argo CD
 
-### 2. Destroy VPC
+Check pods:
 
-Then:
+kubectl get pods -n infra-tools
+
+Expected Argo CD components include:
+
+argocd-application-controller
+argocd-applicationset-controller
+argocd-dex-server
+argocd-notifications-controller
+argocd-redis
+argocd-repo-server
+argocd-server
+
+All should eventually be Running.
+
+Open Argo CD UI
+
+Run:
+
+kubectl -n infra-tools port-forward svc/argocd-server 8080:80
+
+Open:
+
+http://localhost:8080
+
+Username:
+
+admin
+
+PowerShell command to retrieve the initial password:
+
+$pwd = kubectl -n infra-tools get secret argocd-initial-admin-secret -o jsonpath="{.data.password}"; [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pwd))
+
+GitOps Repository
+
+Kubernetes manifests are stored in a separate repository:
+
+https://github.com/liudmyla86/goit-argo
+
+Argo CD uses an ApplicationSet that watches:
+
+namespace/*
+
+Verify generated Applications:
+
+kubectl get applications -n infra-tools
+
+Expected result:
+
+NAME          SYNC STATUS   HEALTH STATUS
+application   Synced        Healthy
+infra-tools   Synced        Healthy
+
+Verify Demo Application
+
+Deployment:
+
+kubectl get deploy -n application
+
+Expected:
+
+NAME         READY   UP-TO-DATE   AVAILABLE
+demo-nginx   2/2     2            2
+
+Pods:
+
+kubectl get pods -n application
+
+Expected: two demo-nginx pods with status Running.
+
+Access Demo Application
+
+kubectl -n application port-forward deployment/demo-nginx 8081:80
+
+Open:
+
+http://localhost:8081
+
+Expected page:
+
+Welcome to nginx!
+
+Troubleshooting
+
+During the first GitOps deployment, the demo Nginx pods remained in Pending.
+
+The scheduler events were checked with:
+
+kubectl get events -n application --sort-by=.lastTimestamp
+
+The scheduler reported:
+
+0/2 nodes are available:
+1 Too many pods,
+1 node(s) had untolerated taint(s)
+
+The workload-isolation node could not accept the Nginx pods because of its NoSchedule taint.
+
+The CPU node group was therefore scaled from one to two worker nodes. After the additional CPU node became Ready, Kubernetes automatically scheduled the Nginx pods and the Argo CD application reached:
+
+Synced / Healthy
+
+Screenshots
+
+Active EKS Cluster
+
+![alt text](eks-cluster-active.png.png)
+
+EKS Node Groups
+
+
+![alt text](eks-node-groups.png.png)
+Kubernetes Workload Labels
+
+![alt text](kubectl-workload-labels.png.png)
+
+Argo CD Pods
+![alt text](<Argo CD Pods.png>)
+
+
+Argo CD Applications
+
+![alt text](<Argo CD Applications.png>)
+
+Argo CD UI
+
+![alt text](<Argo CD UI.png>)
+
+Nginx Demo
+
+![alt text](<Nginx Demo.png>)
+
+Destroy Infrastructure
+
+To avoid unnecessary AWS charges, destroy resources after verification.
+
+1. Destroy Argo CD
+
+cd terraform/argocd
+terraform destroy
+
+2. Destroy EKS
+
+cd ../../eks
+terraform destroy
+
+3. Destroy VPC
+
 cd ../vpc
 terraform destroy
 
+The S3 backend can be preserved if Terraform state files need to be retained.
 
-Confirm:
+Result
 
-yes
+This repository demonstrates:
 
-EKS must be destroyed before the VPC because the cluster and worker nodes depend on VPC networking resources.
+Infrastructure as Code with Terraform
 
----
+AWS VPC provisioning
 
-## Result
+Amazon EKS provisioning
 
-The project successfully demonstrates:
+managed node groups
 
-* Infrastructure as Code with Terraform
-* AWS VPC provisioning
-* public and private subnet configuration
-* NAT Gateway configuration
-* remote Terraform state in Amazon S3
-* communication between independent Terraform configurations through terraform_remote_state
-* Amazon EKS provisioning
-* managed node groups
-* workload isolation
-* Kubernetes node labels and taints
-* EKS add-ons
-* cluster access using kubectl
-* infrastructure cleanup using terraform destroy
+Kubernetes labels and taints
+
+workload isolation
+
+remote Terraform state in S3
+
+Helm deployment through Terraform
+
+Argo CD installation
+
+Argo CD UI access
+
+ApplicationSet-based GitOps integration
+
+automated Kubernetes synchronization
+
+application health verification
+
+infrastructure cleanup

@@ -1,0 +1,16 @@
+server:
+  service:
+    type: ClusterIP
+
+  extraArgs:
+    - --insecure
+
+configs:
+  cm:
+    timeout.reconciliation: 30s
+    timeout.reconciliation.jitter: 15s
+    timeout.hard.reconciliation: 0s
+
+  rbac:
+    create: true
+    policy.default: role:readonly
